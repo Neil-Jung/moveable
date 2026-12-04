@@ -1,6 +1,9 @@
 // Moveable — 현재 선택된(포커스된) 창을 키보드로 부드럽게 이동·크기 조절하는 메뉴바 앱.
 //   ⌃ Control + ⌥ Option + ⇧ Shift + 방향키 : 창 이동
 //   ⌥ Option + ⇧ Shift + 방향키            : 창 크기 조절 (왼쪽 위 꼭지점 고정)
+//   ⌃ Control + ⌥ Option + 키              : 화면 배치
+//       방향키 = 상하좌우 절반, D/F/G = 왼쪽·가운데·오른쪽 1/3,
+//       U/I/J/K = 왼쪽 위·오른쪽 위·왼쪽 아래·오른쪽 아래 1/4, 1~4 = 왼쪽부터 세로 1/4
 
 import AppKit
 import ApplicationServices
@@ -23,6 +26,7 @@ func statusLog(_ msg: String) {
 enum Prefs {
     static let speedKey = "speedPixelsPerSecond"
     static let resizeKey = "resizeEnabled"
+    static let snapKey = "snapEnabled"
     static let speedOptions: [(String, Double)] = [
         ("느리게 (400 px/s)", 400),
         ("보통 (800 px/s)", 800),
@@ -40,6 +44,11 @@ enum Prefs {
     static var resizeEnabled: Bool {
         get { UserDefaults.standard.object(forKey: resizeKey) as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: resizeKey) }
+    }
+    /// ⌃⌥ + 키 화면 배치 사용 여부 (기본 켜짐)
+    static var snapEnabled: Bool {
+        get { UserDefaults.standard.object(forKey: snapKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: snapKey) }
     }
 }
 
@@ -71,6 +80,77 @@ enum Mode {
 }
 
 let relevantFlags: CGEventFlags = [.maskControl, .maskAlternate, .maskShift, .maskCommand]
+let snapFlags: CGEventFlags = [.maskControl, .maskAlternate]
+
+// MARK: - 화면 배치
+
+/// 화면(메뉴 막대·Dock 제외)에서 차지할 영역. 0~1 비율, 왼쪽 위 기준.
+enum SnapLayout {
+    static func forKeyCode(_ code: Int64) -> CGRect? {
+        let third = 1.0 / 3.0
+        switch code {
+        case 123: return CGRect(x: 0, y: 0, width: 0.5, height: 1)        // ← 왼쪽 절반
+        case 124: return CGRect(x: 0.5, y: 0, width: 0.5, height: 1)      // → 오른쪽 절반
+        case 126: return CGRect(x: 0, y: 0, width: 1, height: 0.5)        // ↑ 위쪽 절반
+        case 125: return CGRect(x: 0, y: 0.5, width: 1, height: 0.5)      // ↓ 아래쪽 절반
+        case 2:   return CGRect(x: 0, y: 0, width: third, height: 1)      // D 왼쪽 1/3
+        case 3:   return CGRect(x: third, y: 0, width: third, height: 1)  // F 가운데 1/3
+        case 5:   return CGRect(x: 2 * third, y: 0, width: third, height: 1) // G 오른쪽 1/3
+        case 32:  return CGRect(x: 0, y: 0, width: 0.5, height: 0.5)      // U 왼쪽 위
+        case 34:  return CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5)    // I 오른쪽 위
+        case 38:  return CGRect(x: 0, y: 0.5, width: 0.5, height: 0.5)    // J 왼쪽 아래
+        case 40:  return CGRect(x: 0.5, y: 0.5, width: 0.5, height: 0.5)  // K 오른쪽 아래
+        case 18:  return CGRect(x: 0, y: 0, width: 0.25, height: 1)       // 1
+        case 19:  return CGRect(x: 0.25, y: 0, width: 0.25, height: 1)    // 2
+        case 20:  return CGRect(x: 0.5, y: 0, width: 0.25, height: 1)     // 3
+        case 21:  return CGRect(x: 0.75, y: 0, width: 0.25, height: 1)    // 4
+        default:  return nil
+        }
+    }
+}
+
+enum WindowSnapper {
+    /// AX 좌표계(왼쪽 위 원점, y 아래로 증가)로 바꾼 화면 영역
+    private static func axRect(_ r: NSRect) -> CGRect {
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? r.maxY
+        return CGRect(x: r.minX, y: primaryHeight - r.maxY, width: r.width, height: r.height)
+    }
+
+    static func snap(_ fraction: CGRect) {
+        guard let (app, win) = WindowMover.focusedWindow(),
+              let pos = WindowMover.point(of: win, kAXPositionAttribute),
+              let size = WindowMover.size(of: win) else { return }
+
+        // 창 가운데가 있는 화면 기준
+        let center = CGPoint(x: pos.x + size.width / 2, y: pos.y + size.height / 2)
+        guard let screen = NSScreen.screens.first(where: { axRect($0.frame).contains(center) })
+                ?? NSScreen.main ?? NSScreen.screens.first else { return }
+        let area = axRect(screen.visibleFrame)
+
+        // 경계를 반올림해서 이웃한 배치끼리 틈이나 겹침이 없도록
+        let x0 = (area.minX + fraction.minX * area.width).rounded()
+        let x1 = (area.minX + fraction.maxX * area.width).rounded()
+        let y0 = (area.minY + fraction.minY * area.height).rounded()
+        let y1 = (area.minY + fraction.maxY * area.height).rounded()
+        var origin = CGPoint(x: x0, y: y0)
+        var target = CGSize(width: x1 - x0, height: y1 - y0)
+
+        let restore = WindowMover.disableEnhancedUI(app)
+        // 위치 → 크기 → 위치: 화면 가장자리에서 크기가 막히는 앱을 위해 위치를 한 번 더 맞춘다
+        if let p = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, p)
+        }
+        if let s = AXValueCreate(.cgSize, &target) {
+            AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, s)
+        }
+        if let p = AXValueCreate(.cgPoint, &origin) {
+            AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, p)
+        }
+        if restore {
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+        }
+    }
+}
 
 // MARK: - 창 이동 / 크기 조절 엔진
 
@@ -119,14 +199,7 @@ final class WindowMover {
         position = pos
         size = sz
 
-        // Chrome/Electron 등은 AXEnhancedUserInterface 가 켜져 있으면 창 이동이 애니메이션되어 버벅인다.
-        // 이동하는 동안만 잠시 꺼둔다.
-        var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &value) == .success,
-           let enabled = value as? Bool, enabled {
-            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
-            restoreEnhancedUI = true
-        }
+        restoreEnhancedUI = Self.disableEnhancedUI(app)
 
         lastTick = CACurrentMediaTime()
         let t = Timer(timeInterval: 1.0 / 120.0, repeats: true) { [weak self] _ in self?.tick() }
@@ -185,7 +258,19 @@ final class WindowMover {
         }
     }
 
-    private static func focusedWindow() -> (AXUIElement, AXUIElement)? {
+    /// Chrome/Electron 등은 AXEnhancedUserInterface 가 켜져 있으면 창 이동이 애니메이션되어 버벅인다.
+    /// 조작하는 동안만 잠시 끈다. 껐으면 true (나중에 다시 켜야 함).
+    static func disableEnhancedUI(_ app: AXUIElement) -> Bool {
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &value) == .success,
+           let enabled = value as? Bool, enabled {
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+            return true
+        }
+        return false
+    }
+
+    static func focusedWindow() -> (AXUIElement, AXUIElement)? {
         guard let front = NSWorkspace.shared.frontmostApplication else { return nil }
         let app = AXUIElementCreateApplication(front.processIdentifier)
         var value: CFTypeRef?
@@ -200,7 +285,7 @@ final class WindowMover {
         return nil
     }
 
-    private static func point(of win: AXUIElement, _ attr: String) -> CGPoint? {
+    static func point(of win: AXUIElement, _ attr: String) -> CGPoint? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(win, attr as CFString, &value) == .success,
               let v = value, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
@@ -209,7 +294,7 @@ final class WindowMover {
         return p
     }
 
-    private static func size(of win: AXUIElement) -> CGSize? {
+    static func size(of win: AXUIElement) -> CGSize? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &value) == .success,
               let v = value, CFGetTypeID(v) == AXValueGetTypeID() else { return nil }
@@ -224,6 +309,8 @@ final class WindowMover {
 final class HotkeyTap {
     let mover: WindowMover
     private var tap: CFMachPort?
+    /// 화면 배치로 가로챈 키 — 같은 키의 keyUp 도 앱에 보내지 않는다
+    private var swallowedKeyUps = Set<Int64>()
 
     init(mover: WindowMover) { self.mover = mover }
 
@@ -270,8 +357,24 @@ final class HotkeyTap {
 
         case .keyDown, .keyUp:
             let code = event.getIntegerValueField(.keyboardEventKeycode)
-            guard let key = ArrowKey(rawValue: code) else { return Unmanaged.passUnretained(event) }
             let flags = event.flags.intersection(relevantFlags)
+
+            // ⌃⌥ + 키: 화면 배치
+            if type == .keyDown, flags == snapFlags, Prefs.snapEnabled,
+               let layout = SnapLayout.forKeyCode(code) {
+                swallowedKeyUps.insert(code)
+                if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+                    mover.releaseAll()
+                    // 이벤트 탭 안에서 오래 걸리지 않도록 바로 다음 차례에 처리
+                    DispatchQueue.main.async { WindowSnapper.snap(layout) }
+                }
+                return nil
+            }
+            if type == .keyUp, swallowedKeyUps.remove(code) != nil {
+                return nil
+            }
+
+            guard let key = ArrowKey(rawValue: code) else { return Unmanaged.passUnretained(event) }
 
             if type == .keyDown {
                 let mode: Mode
@@ -307,6 +410,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private let loginTag = 100
     private let resizeTag = 101
+    private let snapTag = 102
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -330,6 +434,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hint.isEnabled = false
             menu.addItem(hint)
         }
+
+        // 화면 배치 단축키 안내 (하위 메뉴)
+        let layouts = NSMenuItem(title: "⌃⌥ + 키: 화면 배치", action: nil, keyEquivalent: "")
+        let layoutMenu = NSMenu()
+        for text in ["⌃⌥ + ← → ↑ ↓   왼쪽 · 오른쪽 · 위 · 아래 절반",
+                     "⌃⌥ + D F G   왼쪽 · 가운데 · 오른쪽 1/3",
+                     "⌃⌥ + U I   왼쪽 위 · 오른쪽 위 1/4",
+                     "⌃⌥ + J K   왼쪽 아래 · 오른쪽 아래 1/4",
+                     "⌃⌥ + 1 2 3 4   왼쪽부터 세로 1/4"] {
+            let item = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            layoutMenu.addItem(item)
+        }
+        layouts.submenu = layoutMenu
+        menu.addItem(layouts)
         menu.addItem(.separator())
 
         let speedHeader = NSMenuItem(title: "속도", action: nil, keyEquivalent: "")
@@ -349,6 +468,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         resize.target = self
         resize.tag = resizeTag
         menu.addItem(resize)
+
+        let snap = NSMenuItem(title: "화면 배치 단축키 사용 (⌃⌥ + 키)",
+                              action: #selector(toggleSnap(_:)), keyEquivalent: "")
+        snap.target = self
+        snap.tag = snapTag
+        menu.addItem(snap)
 
         let login = NSMenuItem(title: "로그인 시 자동 실행", action: #selector(toggleLogin(_:)), keyEquivalent: "")
         login.target = self
@@ -381,6 +506,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if item.tag == resizeTag {
                 item.state = Prefs.resizeEnabled ? .on : .off
             }
+            if item.tag == snapTag {
+                item.state = Prefs.snapEnabled ? .on : .off
+            }
         }
     }
 
@@ -401,6 +529,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self?.ensurePermissionAndInstall(prompt: false)
             }
         }
+    }
+
+    @objc private func toggleSnap(_ sender: NSMenuItem) {
+        Prefs.snapEnabled.toggle()
+        refreshMenu()
     }
 
     @objc private func selectSpeed(_ sender: NSMenuItem) {
