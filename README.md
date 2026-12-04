@@ -77,17 +77,15 @@ cd moveable
 ./build.sh
 ```
 
-`Moveable.app`이 만들어지고 바로 실행됩니다. 직접 빌드한 앱에는 격리 속성이 없으므로 위의 `xattr` 명령은 필요 없습니다. 실행 후 손쉬운 사용에서 Moveable을 켜세요.
+빌드한 앱이 `/Applications/Moveable.app`에 설치되고 바로 실행됩니다. 처음 한 번 손쉬운 사용에서 Moveable을 켜세요.
 
-`응용 프로그램` 폴더에 두고 쓰려면 (로그인 시 자동 실행도 이쪽이 안정적입니다):
-
-```bash
-pkill -f MacOS/Moveable; ditto Moveable.app /Applications/Moveable.app && open /Applications/Moveable.app
-```
-
-옮긴 뒤 단축키가 안 먹으면 손쉬운 사용 목록에서 Moveable을 껐다 켜세요.
+키체인에 Apple 개발자 인증서(`Developer ID Application` 또는 `Apple Development`)가 있으면 자동으로 그 인증서로 서명합니다. 인증서로 서명하면 다시 빌드해도 손쉬운 사용 권한이 그대로 유지됩니다. 인증서가 없으면 ad-hoc 서명이 되고, 빌드할 때마다 권한을 다시 켜야 합니다. `MOVEABLE_SIGN_ID`로 쓸 인증서를 직접 지정할 수도 있습니다.
 
 배포용 파일은 `./build.sh --release`로 `dist/Moveable.pkg`(설치 프로그램)와 `dist/Moveable.zip`에 만들어집니다. 버전은 저장소 루트의 `VERSION` 파일에서 읽습니다.
+
+릴리스 빌드는 `Developer ID Application` 인증서가 있을 때만 서명하고, `Developer ID Installer` 인증서가 있으면 pkg도 서명합니다. 공증 정보(`NOTARY_PROFILE`, 또는 `APPLE_ID` · `APPLE_TEAM_ID` · `APPLE_APP_PASSWORD`)가 있으면 공증과 staple까지 합니다. GitHub Actions에서는 저장소 Secrets `MACOS_CERT_P12`(인증서 .p12의 base64) · `MACOS_CERT_PASSWORD` · `APPLE_ID` · `APPLE_TEAM_ID` · `APPLE_APP_PASSWORD`가 있으면 같은 과정을 거칩니다.
+
+앱 아이콘은 `python3 tools/make_mac_icon.py`로 다시 만들 수 있습니다(Pillow 필요).
 
 ### 요구 사항
 

@@ -4,10 +4,14 @@ user=$(stat -f%Su /dev/console)
 [ -n "$user" ] && [ "$user" != "root" ] || exit 0
 uid=$(id -u "$user")
 
-# 업데이트라면 이전 버전을 끄고, 이전 버전에 대한 손쉬운 사용 권한 기록을 지운다
-# (서명이 바뀌면 예전 기록은 켜져 있어도 동작하지 않기 때문)
+# 업데이트라면 이전 버전을 끈다
 pkill -x Moveable 2>/dev/null || true
-launchctl asuser "$uid" sudo -u "$user" tccutil reset Accessibility local.moveable.app >/dev/null 2>&1 || true
+
+# 인증서 없이(ad-hoc) 서명된 빌드는 빌드마다 서명이 달라져서 예전 권한 기록이 켜져 있어도
+# 동작하지 않는다. 그럴 때만 기록을 지운다. (Developer ID 로 서명된 빌드는 권한이 그대로 유지된다)
+if codesign -dv /Applications/Moveable.app 2>&1 | grep -q "Signature=adhoc"; then
+  launchctl asuser "$uid" sudo -u "$user" tccutil reset Accessibility local.moveable.app >/dev/null 2>&1 || true
+fi
 
 launchctl asuser "$uid" sudo -u "$user" open /Applications/Moveable.app || true
 exit 0
